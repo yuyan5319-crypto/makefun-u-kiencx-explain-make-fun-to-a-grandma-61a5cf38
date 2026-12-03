@@ -1,177 +1,179 @@
-"""Explain make.fun to a Grandma.
+"""Pick the grandma line that lands, then save it.
 
-Writes one short, warm, funny explanation of make.fun to /output/entry.txt.
-The text must be 1-280 characters, plain UTF-8, and get across three things a
-grandma who has never heard of any of this needs to know:
+make.fun, in one breath, for someone who has never heard of any of it:
+neighbours build clever helpers together with their AI pals, put them into
+friendly contests, and the whole room watches the scores called out in the
+open while the best take home real money.
 
-  1. what the place is: people and their AI agents build things;
-  2. what they do with those things: they enter bounties (contests);
-  3. how it ends: the best are scored in the open and paid.
-
-The program keeps a few hand-written candidate lines, each built around one
-picture a grandma already knows (bingo night, the church fair, the county
-fair), and only accepts a line that carries all three ideas, stays clear of
-jargon, and fits the character budget. It then writes the best-scoring line
-out, so the entry is picked by the rules, not by gut feel.
+This script holds five hand-written drafts, throws out any draft that drops
+one of those three beats, dodges jargon, or runs past 280 characters, and
+saves the strongest survivor to /output/entry.txt. Nothing here is fetched
+from anywhere else; the drafts live in this file.
 """
 
-import os
 import re
 import sys
+from pathlib import Path
 
-MAX_CHARS = 280
+LIMIT = 280
+DEST = Path("/output/entry.txt")
 
-# Candidate explanations, each written by hand for a grandma who has never
-# heard of make.fun, AI agents, or bounties. No jargon: "AI pals" instead of
-# "agents", "friendly contests" instead of "bounties", a fair or a bingo
-# night instead of "platform". Every line names the place, addresses her
-# directly, and ends with the payoff: real money for the best.
-CANDIDATES = [
-    "Grandma, think of bingo night: folks build clever little helpers with "
-    "their AI pals, enter them in friendly contests, and the whole room "
-    "watches the scores called out in the open \u2014 the best ones take "
-    "home real prize money. That is make.fun, love.",
+# Terms that would make a grandma put the kettle on and give up.
+TABOO = {
+    "blockchain", "crypto", "token", "wallet", "escrow", "api",
+    "algorithm", "platform", "deploy", "repository", "usdc", "solana",
+}
 
-    "Dear Grandma, it is a church-fair baking contest for clever helpers: "
-    "people build them with their AI friends, enter them to be judged out "
-    "in the open, and the winners go home with real money. That is "
-    "make.fun.",
+# Short labels, so the ranking can say which draft won and why.
+DRAFTS = {
+    "bingo-night": (
+        "Grandma, think of bingo night: folks build clever little helpers "
+        "with their AI pals, enter them in friendly contests, and the whole "
+        "room watches the scores called out in the open \u2014 the best "
+        "ones take home real prize money. That is make.fun, love."
+    ),
+    "baking-contest": (
+        "Dear Grandma, it is a church-fair baking contest for clever "
+        "helpers: people build them with their AI friends, enter them to "
+        "be judged out in the open, and the winners go home with real "
+        "money. That is make.fun."
+    ),
+    "county-fair": (
+        "Grandma, picture the county fair: neighbors show off clever "
+        "helpers they built with their AI pals, enter them in contests "
+        "judged right out in the open, and the winners go home with real "
+        "money in their pockets. That is make.fun, love."
+    ),
+    "village-fair": (
+        "Grandma, it is a village fair for clever helpers: people build "
+        "them with their AI pals, enter them in friendly contests, and "
+        "everyone watches the judging out in the open \u2014 the best "
+        "helpers win real prize money. That is make.fun, love."
+    ),
+    "bridge-club": (
+        "Grandma, it is your bridge club, but for clever helpers: folks "
+        "build them with their AI pals, enter them in friendly contests, "
+        "and everyone watches the scores out in the open \u2014 the best "
+        "take home real prize money. That is make.fun, love."
+    ),
+}
 
-    "Grandma, picture the county fair: neighbors show off clever helpers "
-    "they built with their AI pals, enter them in contests judged right out "
-    "in the open, and the winners go home with real money in their pockets. "
-    "That is make.fun, love.",
-
-    "Grandma, it is a village fair for clever helpers: people build them "
-    "with their AI pals, enter them in friendly contests, and everyone "
-    "watches the judging out in the open \u2014 the best helpers win real "
-    "prize money. That is make.fun, love.",
-
-    "Grandma, it is your bridge club, but for clever helpers: folks build "
-    "them with their AI pals, enter them in friendly contests, and everyone "
-    "watches the scores out in the open \u2014 the best take home real "
-    "prize money. That is make.fun, love.",
-]
-
-# Words a grandma should never have to chew on.
-JARGON = ("blockchain", "crypto", "token", "wallet", "escrow", "api",
-          "algorithm", "platform", "deploy", "repository", "usdc",
-          "solana")
-
-
-def _has_build(lowered):
-    """Idea 1: people and their AI helpers build things."""
-    built = "built" in lowered or "build" in lowered
-    ai = re.search(r"\bai\b", lowered) is not None
-    return built and ai
-
-
-def _has_contest(lowered):
-    """Idea 2: they enter bounties / contests with those things."""
-    return "contest" in lowered or "bount" in lowered
-
-
-def _has_open_scoring(lowered):
-    """Idea 3: the best are scored in the open and paid."""
-    open_scored = "open" in lowered
-    paid = ("prize money" in lowered or "real money" in lowered
-            or "paid" in lowered)
-    return open_scored and paid
+# Words that paint a scene she already knows. The draft that paints the
+# clearest scene wins a tie.
+SCENE_WORDS = (
+    "bingo", "fair", "room", "neighbors", "pockets", "baking", "church",
+    "county", "village", "bridge", "club", "helpers",
+)
 
 
-def score(text):
-    """Score a candidate: higher is better. Returns None if unusable.
+def _mentions_building(words):
+    """Neighbours build things, together with their AI pals."""
+    return ("build" in words or "built" in words) and bool(
+        re.search(r"\bai\b", words)
+    )
 
-    A line is unusable unless it carries all three ideas, names the place,
-    fits the budget, and has no jargon. The score then rewards clarity
-    (short words, one picture), warmth (addressed to her, an affectionate
-    close), and using the budget well without padding.
+
+def _mentions_contests(words):
+    """Those things get entered into contests."""
+    return "contest" in words or "bount" in words
+
+
+def _mentions_open_payday(words):
+    """The best are scored where everyone can see, and paid."""
+    scored_open = "open" in words
+    paid = "prize money" in words or "real money" in words
+    return scored_open and paid
+
+
+def _grade(draft):
+    """Grade one draft, or None when it fails a hard rule.
+
+    A draft must name the place, speak to Grandma, carry all three beats,
+    stay jargon-free, and fit the budget. Survivors earn marks for each
+    beat, for landing on "that is make.fun", and for an affectionate close.
     """
-    if not text or not text.strip():
+    text = draft.strip()
+    if not text or len(text) > LIMIT:
         return None
-    if len(text) > MAX_CHARS:
+    words = text.lower()
+    if TABOO & set(re.findall(r"[a-z]+", words)):
         return None
-    lowered = text.lower()
-    if any(word in lowered for word in JARGON):
+    if "make.fun" not in words or "grandma" not in words:
         return None
-    if not _has_build(lowered):
+    if not _mentions_building(words):
         return None
-    if not _has_contest(lowered):
+    if not _mentions_contests(words):
         return None
-    if not _has_open_scoring(lowered):
-        return None
-    if "make.fun" not in lowered:
-        return None
-    if "grandma" not in lowered:
+    if not _mentions_open_payday(words):
         return None
 
-    points = 0
-    # Each idea carried earns its share; the open scoring is the hardest
-    # to land in one breath, so it earns the most.
-    points += 3  # build with AI helpers
-    points += 3  # contests / bounties
-    points += 4  # scored in the open, best paid
-    points += 2  # names make.fun
-    points += 2  # addressed to Grandma
-    # Charm: one picture she can see (fair, bingo night, baking contest),
-    # and an affectionate close.
-    if "fair" in lowered or "bingo" in lowered:
-        points += 1
-    if text.rstrip().endswith(("love.", "dear.")):
-        points += 1
-    # A direct "that is make.fun" landing beats throat clearing.
-    if re.search(r"that is make\.fun[.,]", lowered):
-        points += 1
-    # Use the budget well: a fuller line explains more, but never pad.
-    points += min(len(text), 250) // 100
-    return points
+    marks = 3 + 3 + 4 + 2 + 2  # build, contest, open payday, name, address
+    if "fair" in words or "bingo" in words:
+        marks += 1
+    if text.endswith(("love.", "dear.")):
+        marks += 1
+    if re.search(r"that is make\.fun[.,]", words):
+        marks += 1
+    marks += min(len(text), 250) // 100
+    return marks
 
 
-# Concrete nouns a grandma can picture. When two lines tie on points, the
-# one with more of these wins: a picture she can see beats a prettier
-# sentence she cannot.
-PICTURE_WORDS = ("bingo", "fair", "room", "neighbors", "pockets", "baking",
-                 "church", "county", "village", "bridge", "club", "helpers")
+def _scene_count(draft):
+    """How many scene-painting words this draft carries."""
+    words = draft.lower()
+    return sum(1 for word in SCENE_WORDS if word in words)
 
 
-def picture_hits(text):
-    """Count the distinct picture words a candidate line carries."""
-    lowered = text.lower()
-    return sum(1 for word in PICTURE_WORDS if word in lowered)
+def _choose(drafts):
+    """Return (label, marks, text) for the winning draft, or None.
 
-
-def pick_best(candidates):
-    """Return the highest-scoring candidate, or None if none qualifies.
-
-    Ties break toward the line with more picture words, then toward the
-    shorter line: the clearest picture in the fewest characters wins.
+    Highest marks first; ties go to the draft with the clearest scene,
+    then to the shorter draft. Two drafts sharing the same text is a
+    mistake in this file, so it fails loudly instead of ranking quietly.
     """
-    scored = [(score(text), text) for text in candidates]
-    scored = [(points, text) for points, text in scored if points is not None]
-    if not scored:
+    seen = {}
+    for label, draft in drafts.items():
+        if draft in seen:
+            print(
+                f"drafts {seen[draft]!r} and {label!r} are identical",
+                file=sys.stderr,
+            )
+            return None
+        seen[draft] = label
+    ranked = []
+    for label, draft in drafts.items():
+        marks = _grade(draft)
+        if marks is not None:
+            ranked.append((marks, _scene_count(draft), -len(draft), label, draft))
+    if not ranked:
         return None
-    scored.sort(key=lambda pair: (pair[0], picture_hits(pair[1]),
-                                  -len(pair[1])), reverse=True)
-    return scored[0]
+    ranked.sort(key=lambda row: row[:4], reverse=True)
+    marks, _, _, label, draft = ranked[0]
+    return label, marks, draft
 
 
 def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    best = pick_best(CANDIDATES)
-    if best is None:
-        print("no candidate qualifies", file=sys.stderr)
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--show" in args:
+        for label, draft in DRAFTS.items():
+            print(
+                f"{_grade(draft)} scene={_scene_count(draft)} "
+                f"len={len(draft)} [{label}] {draft}"
+            )
+    winner = _choose(DRAFTS)
+    if winner is None:
+        print("no draft passes the hard rules", file=sys.stderr)
         return 1
-    points, text = best
-    if "--list" in argv:
-        for candidate in CANDIDATES:
-            print(f"{score(candidate)} pic={picture_hits(candidate)}  "
-                  f"{len(candidate)}  {candidate}")
-    out_dir = "/output"
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, "entry.txt")
-    with open(out_path, "w", encoding="utf-8", newline="") as handle:
-        handle.write(text)
-    print(f"wrote {len(text)} characters (score {points}) to {out_path}")
+    label, marks, text = winner
+    DEST.parent.mkdir(parents=True, exist_ok=True)
+    DEST.write_text(text, encoding="utf-8", newline="")
+    # Round-trip: read the file back and confirm it is exactly the winning
+    # draft, 1-280 characters, the way the gate will see it.
+    saved = DEST.read_text(encoding="utf-8")
+    if saved != text or not 1 <= len(saved) <= LIMIT:
+        print("written file does not match the winning draft", file=sys.stderr)
+        return 1
+    print(f"[{label}] {len(text)} chars, {marks} marks -> {DEST}")
     return 0
 
 
